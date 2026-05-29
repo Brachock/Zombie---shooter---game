@@ -1,0 +1,242 @@
+import React, { useState, useEffect, useRef } from "react";
+
+export default function LastSurvivor() {
+  const [targets, setTargets] = useState([]);
+  const [score, setScore] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [health, setHealth] = useState(5);
+  const [dead, setDead] = useState(false);
+  const [coins, setCoins] = useState(() => Number(localStorage.getItem("ls_coins") || 0));
+  const [showAd, setShowAd] = useState(false);
+  const [dailyRewardUsed, setDailyRewardUsed] = useState(() => {
+    const last = localStorage.getItem("ls_daily");
+    return last === new Date().toDateString();
+  });
+
+  const [hardMode, setHardMode] = useState(false);
+  const [player, setPlayer] = useState({ x: 50, y: 50 });
+  const [aim, setAim] = useState({ x: 50, y: 50 });
+  const [ammo, setAmmo] = useState(10);
+  const [reloading, setReloading] = useState(false);
+  const [currentWeapon, setCurrentWeapon] = useState("pistol");
+  const [lastShot, setLastShot] = useState(0);
+  const [levels, setLevels] = useState(() => JSON.parse(localStorage.getItem("ls_levels") || '{"pistol":1,"shotgun":1,"sniper":1}'));
+
+  const weapons = {
+    pistol: { damage: 1, fireRate: 300 },
+    shotgun: { damage: 2, fireRate: 700 },
+    sniper: { damage: 5, fireRate: 1200 }
+  };
+
+  const sounds = useRef({});
+  useEffect(() => {
+    sounds.current = {
+      pistol: new Audio("https://actions.google.com/sounds/v1/impacts/gunshot.ogg"),
+      shotgun: new Audio("https://actions.google.com/sounds/v1/explosions/medium_explosion.ogg"),
+      sniper: new Audio("https://actions.google.com/sounds/v1/impacts/heavy_impact.ogg")
+    };
+  }, []);
+
+  useEffect(() => localStorage.setItem("ls_coins", coins), [coins]);
+  useEffect(() => localStorage.setItem("ls_levels", JSON.stringify(levels)), [levels]);
+
+  // movement + reload
+  useEffect(() => {
+    const move = e => {
+      if (!playing) return;
+      setPlayer(p => {
+        let { x, y } = p;
+        if (e.key === "w") y -= 2;
+        if (e.key === "s") y += 2;
+        if (e.key === "a") x -= 2;
+        if (e.key === "d") x += 2;
+        return { x: Math.max(0, Math.min(100, x)), y: Math.max(0, Math.min(100, y)) };
+      });
+      if (e.key.toLowerCase() === "r" &&!reloading && ammo < 10) {
+        setReloading(true);
+        setTimeout(() => { setAmmo(10); setReloading(false); }, 1500);
+      }
+    };
+    window.addEventListener("keydown", move);
+    return () => window.removeEventListener("keydown", move);
+  }, [playing, reloading, ammo]);
+
+  // aim
+  useEffect(() => {
+    const mouse = e => setAim({ x: (e.clientX / window.innerWidth) * 100, y: (e.clientY / window.innerHeight) * 100 });
+    window.addEventListener("mousemove", mouse);
+    return () => window.removeEventListener("mousemove", mouse);
+  }, []);
+
+  // weapon switch
+  useEffect(() => {
+    const keys = e => {
+      if (!playing) return;
+      if (e.key === "1") setCurrentWeapon("pistol");
+      if (e.key === "2") setCurrentWeapon("shotgun");
+      if (e.key === "3") setCurrentWeapon("sniper");
+    };
+    window.addEventListener("keydown", keys);
+    return () => window.removeEventListener("keydown", keys);
+  }, [playing]);
+
+  // spawn + move enemies
+  useEffect(() => {
+    if (!playing) return;
+    const spawn = setInterval(() => {
+      const id = Date.now() + Math.random();
+      const hp = hardMode? 4 : 2;
+      setTargets(p => [...p, { id, x: Math.random() * 80, y: Math.random() * 60, health: hp, maxHealth: hp }]);
+    }, hardMode? 500 : 800);
+    return () => clearInterval(spawn);
+  }, [playing, hardMode]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const tick = setInterval(() => {
+      let damage = 0;
+      setTargets(prev => prev.map(z => {
+        const dx = player.x - z.x;
+        const dy = player.y - z.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        if (dist < 3) damage += 0.15; // scaled damage instead of -1 spam
+        const speed = 0.5;
+        return {...z, x: z.x + (dx / dist) * speed, y: z.y + (dy / dist) * speed };
+      }));
+      if (damage > 0) setHealth(h => Math.max(0, h - damage));
+    }, 100);
+    return () => clearInterval(tick);
+  }, [playing, player]);
+
+  // death
+  useEffect(() => {
+    if (health <= 0 &&!dead) {
+      setPlaying(false);
+      setDead(true);
+      setCoins(c => c + score);
+      setShowAd(true);
+      setTimeout(() => setShowAd(false), 2000);
+    }
+  }, [health, dead, score]);
+
+  const shoot = () => {
+    if (!playing || ammo <= 0 || reloading) return;
+    const now = Date.now();
+    const weapon = weapons[currentWeapon];
+    if (now - lastShot < weapon.fireRate) return;
+
+    sounds.current[currentWeapon].currentTime = 0;
+    sounds.current[currentWeapon].play();
+    setAmmo(a => a - 1);
+    setLastShot(now);
+
+    setTargets(prev =>
+      prev.map(z => {
+        const dx = z.x - aim.x;
+        const dy = z.y - aim.y;
+        if (Math.sqrt(dx * dx + dy * dy) < 5) {
+          const dmg = weapon.damage * levels[currentWeapon];
+          const hp = z.health - dmg;
+          if (hp <= 0) { setScore(s => s + 1); return null; }
+          return {...z, health: hp };
+        }
+        return z;
+      }).filter(Boolean)
+    );
+  };
+
+  const claimDailyReward = () => {
+    if (dailyRewardUsed) return;
+    setShowAd(true);
+    setTimeout(() => {
+      setShowAd(false);
+      setCoins(c => c + 20);
+      setDailyRewardUsed(true);
+      localStorage.setItem("ls_daily", new Date().toDateString());
+    }, 2000);
+  };
+
+  const buyUpgrade = w => {
+    const cost = levels[w] * 20;
+    if (coins < cost) return;
+    setCoins(c => c - cost);
+    setLevels(p => ({...p, [w]: p[w] + 1 }));
+  };
+
+  const revive = () => {
+    setShowAd(true);
+    setTimeout(() => {
+      setShowAd(false);
+      setHealth(3);
+      setAmmo(10);
+      setDead(false);
+      setPlaying(true);
+    }, 2000);
+  };
+
+  const startGame = (mode = false) => {
+    setScore(0);
+    setHealth(5);
+    setAmmo(10);
+    setTargets([]);
+    setDead(false);
+    setHardMode(mode);
+    setPlayer({ x: 50, y: 50 });
+    setPlaying(true);
+  };
+
+  return (
+    <div onClick={shoot} style={{ width: "100%", height: "100vh", background: "#111", color: "white", position: "relative", overflow: "hidden", cursor: "crosshair" }}>
+      <div style={{ padding: 10 }}>
+        <p>❤️ {health.toFixed(1)}/5 | 🔫 {ammo}/10 {reloading && "Reloading..."} | 💰 {coins}</p>
+        <p>{currentWeapon} Lv{levels[currentWeapon]} | Score: {score}</p>
+        <small>WASD Move | Mouse Aim | 1/2/3 Weapon | Click Shoot | R Reload</small>
+      </div>
+
+      {showAd && (
+        <div style={{ position: "absolute", inset: 0, background: "black", display: "flex", justifyContent: "center", alignItems: "center", zIndex: 99 }}>
+          <h1>📺 Watching Ad...</h1>
+        </div>
+      )}
+
+      {!playing &&!dead && (
+        <div style={{ textAlign: "center", marginTop: "30vh" }}>
+          <button onClick={claimDailyReward} disabled={dailyRewardUsed}>
+            {dailyRewardUsed? "🎁 Daily Reward Claimed" : "🎁 Daily Reward +20"}
+          </button>
+          <br /><br />
+          <button onClick={() => startGame(false)}>Start</button>
+          <button onClick={() => startGame(true)}>🔥 Hard</button>
+        </div>
+      )}
+
+      {dead && (
+        <div style={{ textAlign: "center", marginTop: "20vh" }}>
+          <h1>💀 You Died</h1>
+          <p>Earned: {score} coins</p>
+          <button onClick={revive}>Revive (Ad)</button>
+          <h3>💰 Shop</h3>
+          {["pistol","shotgun","sniper"].map(w => (
+            <button key={w} onClick={() => buyUpgrade(w)} disabled={coins < levels[w]*20}>
+              {w} Lv{levels[w]} → Lv{levels[w]+1} ({levels[w]*20} coins)
+            </button>
+          ))}
+          <br /><br />
+          <button onClick={() => startGame(hardMode)}>Restart</button>
+        </div>
+      )}
+
+      {playing && targets.map(t => (
+        <div key={t.id} style={{ position: "absolute", left: `${t.x}%`, top: `${t.y}%`, transform: "translate(-50%,-50%)" }}>
+          <div style={{ width: 40, height: 5, background: "#222", marginBottom: 2 }}>
+            <div style={{ width: `${(t.health / t.maxHealth) * 100}%`, height: "100%", background: "lime" }} />
+          </div>
+          🧟
+        </div>
+      ))}
+
+      {playing && <div style={{ position: "absolute", left: `${player.x}%`, top: `${player.y}%`, fontSize: 30, transform: "translate(-50%,-50%)" }}>🧍</div>}
+      {playing && <div style={{ position: "absolute", left: `${aim.x}%`, top: `${aim.y}%`, transform: "translate(-50%, -50%)", pointerEvents: "none" }}>➕</div>}
+    </div>
+  );
+}
